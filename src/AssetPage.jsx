@@ -14,6 +14,9 @@ const fmtDate = (d) => d ? new Date(d).toLocaleDateString("en-GB") : "—";
 const fmtDateTime = (d) => { if (!d) return "—"; try { let s = d.replace(" ","T"); if (!/[Zz]|[+-]\d{2}:?\d{2}$/.test(s)) s += "Z"; const date = new Date(s); if (isNaN(date.getTime())) return "—"; return date.toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Cairo" }); } catch { return "—"; } };
 const uid = (p) => `${p}-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2,5).toUpperCase()}`;
 const TODAY = new Date().toISOString().split("T")[0];
+const logAudit = ({ entityType, entityId, entityLabel, action, performedBy, performedByRole, details, site }) => {
+  return supabase.from("audit_log").insert([{ id: uid("AUD"), entity_type: entityType, entity_id: entityId||null, entity_label: entityLabel||null, action, performed_by: performedBy||null, performed_by_role: performedByRole||null, details: details||null, site: site||null }]).then(({ error }) => { if (error) console.error("audit log error:", error); });
+};
 
 // ─── Shared UI ────────────────────────────────────────────────────────────────
 const Input = ({ label, value, onChange, type="text", placeholder }) => (
@@ -197,6 +200,7 @@ function ChecklistView({ asset, userRole, workOrderId, onDone, onBack }) {
       const { error: woErr } = await supabase.from("work_orders").update({ status: "Awaiting Approval" }).eq("id", workOrderId);
       if (woErr) { setError(woErr.message); setSaving(false); return; }
     }
+    logAudit({ entityType: "checklist_execution", entityId: executionId, entityLabel: asset.name, action: "closed", performedBy: executedBy||userRole?.name, performedByRole: userRole?.role, details: `${passCount} PASS · ${failCount} FAIL · ${naCount} N/A`, site: asset.location });
     onDone();
     setSaving(false);
   };
@@ -594,16 +598,20 @@ export default function AssetPage() {
   // ─── Approve Log ─────────────────────────────────────────────────────────
   const approveLog = async (logId) => {
     const now = new Date().toISOString();
+    const target = logs.find(l => l.id===logId);
     await supabase.from("maintenance_logs").update({ approval_status: "Approved", approved_by: userRole?.name, approved_at: now, status: "Completed" }).eq("id", logId);
     // Spare parts on this log have their own supervisor -> engineer approval chain
     // and deduct their own stock at that point — approving the log doesn't touch stock.
     setLogs(prev => prev.map(l => l.id===logId?{...l,approval_status:"Approved",approved_by:userRole?.name,status:"Completed"}:l));
+    logAudit({ entityType: "maintenance_log", entityId: logId, entityLabel: target?.title||asset?.name, action: "approved", performedBy: userRole?.name, performedByRole: userRole?.role, details: target ? `Performed by: ${target.performed_by||"—"} (${target.performer_role||"—"})` : null });
     setSuccess("Log approved!");
   };
 
   const rejectLog = async (logId, reason) => {
+    const target = logs.find(l => l.id===logId);
     await supabase.from("maintenance_logs").update({ approval_status: "Rejected", rejection_notes: reason, status: "In Progress" }).eq("id", logId);
     setLogs(prev => prev.map(l => l.id===logId?{...l,approval_status:"Rejected",rejection_notes:reason}:l));
+    logAudit({ entityType: "maintenance_log", entityId: logId, entityLabel: target?.title||asset?.name, action: "rejected", performedBy: userRole?.name, performedByRole: userRole?.role, details: reason });
     setSuccess("Log rejected and sent back.");
   };
 
@@ -1042,6 +1050,7 @@ function QRApprovalStep({ record, table, userRole, onDone, extraOnApprove }) {
     const now = new Date().toISOString();
     await supabase.from(table).update({ status: "Pending Operator Confirmation", supervisor_approved_by: userRole?.name, supervisor_approved_at: now }).eq("id", record.id);
     if (extraOnApprove) await extraOnApprove();
+    logAudit({ entityType: table==="breakdown_reports"?"breakdown":"issue", entityId: record.id, entityLabel: record.asset_name, action: "approved", performedBy: userRole?.name, performedByRole: userRole?.role, site: record.site });
     onDone({ ...record, status: "Pending Operator Confirmation", supervisor_approved_by: userRole?.name, supervisor_approved_at: now });
   };
 
@@ -1065,6 +1074,7 @@ function QROperatorConfirm({ record, table, userRole, onDone }) {
     } else {
       await supabase.from("maintenance_logs").update({ approval_status: "Approved", approved_by: record.supervisor_approved_by || userRole?.name, approved_at: record.supervisor_approved_at || now, status: "Completed" }).eq("issue_id", record.id);
     }
+    logAudit({ entityType: table==="breakdown_reports"?"breakdown":"issue", entityId: record.id, entityLabel: record.asset_name, action: "closed", performedBy: userRole?.name, performedByRole: userRole?.role, details: "Operator confirmed resolution", site: record.site });
     onDone({ ...record, status: "Resolved", operator_confirmed_by: userRole?.name, operator_confirmed_at: now });
   };
 

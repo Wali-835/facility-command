@@ -22,6 +22,20 @@ const corsHeaders = {
 
 const uid = (p: string) => `${p}-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
 
+type AuditEntry = { entity_id: string; entity_label: string; action: string; details: string; site: string | null };
+const logAudit = async (supabaseUrl: string, dbHeaders: Record<string, string>, entries: AuditEntry[]) => {
+  if (!entries.length) return;
+  const rows = entries.map(e => ({
+    id: uid("AUD"), entity_type: "work_order", entity_id: e.entity_id, entity_label: e.entity_label,
+    action: e.action, performed_by: "System (scheduled job)", performed_by_role: "system", details: e.details, site: e.site,
+  }));
+  await fetch(`${supabaseUrl}/rest/v1/audit_log`, {
+    method: "POST",
+    headers: { ...dbHeaders, Prefer: "return=minimal" },
+    body: JSON.stringify(rows),
+  });
+};
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
@@ -44,7 +58,7 @@ Deno.serve(async (req) => {
     // Auto-close this month's PM work orders that are still open once the month ends.
     if (isLastDay) {
       const openRes = await fetch(
-        `${supabaseUrl}/rest/v1/work_orders?pm_month=eq.${currentMonthStr}&status=neq.Completed&status=neq.Missed&select=id`,
+        `${supabaseUrl}/rest/v1/work_orders?pm_month=eq.${currentMonthStr}&status=neq.Completed&status=neq.Missed&select=id,title,site`,
         { headers: dbHeaders }
       );
       const openPmWOs = await openRes.json();
@@ -55,6 +69,9 @@ Deno.serve(async (req) => {
           headers: { ...dbHeaders, Prefer: "return=minimal" },
           body: JSON.stringify({ status: "Missed", status_note: `Auto-closed: monthly PM not completed by ${todayStr}.` }),
         });
+        await logAudit(supabaseUrl!, dbHeaders, openPmWOs.map((w: { id: string; title: string; site: string|null }) => ({
+          entity_id: w.id, entity_label: w.title, action: "status_changed", details: `Auto-closed: monthly PM not completed by ${todayStr}.`, site: w.site,
+        })));
         closed = ids.length;
       }
     }
@@ -106,6 +123,9 @@ Deno.serve(async (req) => {
             headers: { ...dbHeaders, Prefer: "return=minimal" },
             body: JSON.stringify(rows),
           });
+          await logAudit(supabaseUrl!, dbHeaders, rows.map(r => ({
+            entity_id: r.id, entity_label: r.title, action: "generated", details: `Auto-generated monthly PM work order for ${currentMonthStr}.`, site: r.site,
+          })));
           generated = rows.length;
         }
       }

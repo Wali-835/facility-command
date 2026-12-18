@@ -82,6 +82,9 @@ const notifyAssignee = (recipient, message, linkId) => {
   if (!recipient) return;
   return supabase.from("notifications").insert([{ id: uid("NTF"), recipient, type: "work_order", message, link_type: "work_order", link_id: linkId||null, read: false }]);
 };
+const logAudit = ({ entityType, entityId, entityLabel, action, performedBy, performedByRole, details, site }) => {
+  return supabase.from("audit_log").insert([{ id: uid("AUD"), entity_type: entityType, entity_id: entityId||null, entity_label: entityLabel||null, action, performed_by: performedBy||null, performed_by_role: performedByRole||null, details: details||null, site: site||null }]).then(({ error }) => { if (error) console.error("audit log error:", error); });
+};
 const statusColor = (s) => ({
   Open: C.accent, "In Progress": C.blue, Completed: C.green, Pending: C.yellow, Missed: C.red,
   Operational: C.green, "Under Maintenance": C.accent, Degraded: C.red,
@@ -508,6 +511,7 @@ function BreakdownResolveModal({ breakdown, userRole, vendors, onClose, onResolv
       const { data: openWOs } = await supabase.from("work_orders").select("id").eq("asset", breakdown.asset_name).in("status", ["Open","In Progress","Pending"]);
       if (openWOs?.length) await supabase.from("work_orders").update({ status: "Completed" }).in("id", openWOs.map(w => w.id));
     }
+    logAudit({ entityType: "breakdown", entityId: breakdown.id, entityLabel: breakdown.asset_name, action: "updated", performedBy: form.resolved_by||userRole?.name, performedByRole: userRole?.role, details: `Repaired · status: ${newStatus}`, site: breakdown.site });
     onResolved({ ...breakdown, status: "Resolved", downtime_end: now, downtime_hours: hours });
     onClose();
   };
@@ -556,6 +560,7 @@ function BreakdownApprovalStep({ breakdown, userRole, lang, onApproved }) {
   const approve = async () => {
     const now = new Date().toISOString();
     await supabase.from("breakdown_reports").update({ status: "Pending Operator Confirmation", supervisor_approved_by: userRole?.name, supervisor_approved_at: now }).eq("id", breakdown.id);
+    logAudit({ entityType: "breakdown", entityId: breakdown.id, entityLabel: breakdown.asset_name, action: "approved", performedBy: userRole?.name, performedByRole: userRole?.role, site: breakdown.site });
     onApproved({ ...breakdown, status: "Pending Operator Confirmation", supervisor_approved_by: userRole?.name, supervisor_approved_at: now });
   };
   return (
@@ -574,6 +579,7 @@ function BreakdownOperatorConfirm({ breakdown, userRole, lang, onConfirmed }) {
     await supabase.from("breakdown_reports").update({ status: "Resolved", operator_confirmed_by: userRole?.name, operator_confirmed_at: now }).eq("id", breakdown.id);
     await supabase.from("assets").update({ status: "Operational" }).eq("id", breakdown.asset_id);
     await supabase.from("maintenance_logs").update({ approval_status: "Approved", approved_by: breakdown.supervisor_approved_by || userRole?.name, approved_at: breakdown.supervisor_approved_at || now, status: "Completed" }).eq("breakdown_id", breakdown.id);
+    logAudit({ entityType: "breakdown", entityId: breakdown.id, entityLabel: breakdown.asset_name, action: "closed", performedBy: userRole?.name, performedByRole: userRole?.role, details: "Operator confirmed resolution", site: breakdown.site });
     onConfirmed({ ...breakdown, status: "Resolved", operator_confirmed_by: userRole?.name, operator_confirmed_at: now });
   };
 
@@ -594,6 +600,7 @@ function IssueApprovalStep({ issue, userRole, lang, onApproved }) {
     const now = new Date().toISOString();
     await supabase.from("issue_reports").update({ status: "Pending Operator Confirmation", supervisor_approved_by: userRole?.name, supervisor_approved_at: now }).eq("id", issue.id);
     if (issue.work_order_id) await supabase.from("work_orders").update({ status: "Completed" }).eq("id", issue.work_order_id);
+    logAudit({ entityType: "issue", entityId: issue.id, entityLabel: issue.asset_name, action: "approved", performedBy: userRole?.name, performedByRole: userRole?.role, site: issue.site });
     onApproved({ ...issue, status: "Pending Operator Confirmation", supervisor_approved_by: userRole?.name, supervisor_approved_at: now });
   };
   return (
@@ -610,6 +617,7 @@ function IssueOperatorConfirm({ issue, userRole, lang, onConfirmed }) {
   const confirm = async () => {
     const now = new Date().toISOString();
     await supabase.from("issue_reports").update({ status: "Resolved", operator_confirmed_by: userRole?.name, operator_confirmed_at: now }).eq("id", issue.id);
+    logAudit({ entityType: "issue", entityId: issue.id, entityLabel: issue.asset_name, action: "closed", performedBy: userRole?.name, performedByRole: userRole?.role, details: "Operator confirmed resolution", site: issue.site });
     onConfirmed({ ...issue, status: "Resolved", operator_confirmed_by: userRole?.name, operator_confirmed_at: now });
   };
 
@@ -1193,6 +1201,7 @@ function ChecklistModal({ asset, workOrderId, onClose, lang, userRole }) {
       const { error: woErr } = await supabase.from("work_orders").update({ status: "Awaiting Approval" }).eq("id", workOrderId);
       if (woErr) { setError(woErr.message); setSaving(false); return; }
     }
+    logAudit({ entityType: "checklist_execution", entityId: executionId, entityLabel: asset.name, action: "closed", performedBy: executedBy||userRole?.name, performedByRole: userRole?.role, details: `${passCount} PASS · ${failCount} FAIL · ${naCount} N/A`, site: asset.location });
     setSuccess(`${t(lang,"checklistCompleted")} ${failCount > 0 ? `⚠️ ${failCount} FAIL` : "✅"} — Sent for supervisor approval.`);
     setSaving(false);
   };
@@ -1341,6 +1350,7 @@ function ApprovalSection({ log, lang, userRole, onApproved, onRejected }) {
     // Note: spare parts on this log have their own supervisor -> engineer approval
     // chain (see the Spare Parts Approval section on the work order) and deduct
     // their own stock at that point — approving the log itself doesn't touch stock.
+    logAudit({ entityType: "maintenance_log", entityId: log.id, entityLabel: log.title||log.asset_name, action: "approved", performedBy: userRole?.name, performedByRole: userRole?.role, details: `Performed by: ${log.performed_by||"—"} (${log.performer_role||"—"})` });
     onApproved(updated || { ...log, approval_status: "Approved", approved_by: userRole?.name, status: "Completed" });
     setSaving(false);
   };
@@ -1352,6 +1362,7 @@ function ApprovalSection({ log, lang, userRole, onApproved, onRejected }) {
     if (log.work_order_id) {
       await supabase.from("work_orders").update({ status: "In Progress", status_note: `Rejected: ${rejectionNotes}` }).eq("id", log.work_order_id);
     }
+    logAudit({ entityType: "maintenance_log", entityId: log.id, entityLabel: log.title||log.asset_name, action: "rejected", performedBy: userRole?.name, performedByRole: userRole?.role, details: rejectionNotes });
     onRejected({ ...log, approval_status: "Rejected", rejection_notes: rejectionNotes, status: "In Progress" });
     setShowReject(false);
     setSaving(false);
@@ -1522,6 +1533,7 @@ function MaintenanceModal({ asset, onClose, isAdmin, isSupervisor, isMaintenance
     const { error: err } = await supabase.from("spare_parts").update({ approval_status: "Approved", approved_by: userRole?.name, approved_at: now, unit_cost: unitCost, total_cost: totalCost, fulfillment_type: fulfillment, rejection_reason: null }).eq("id", part.id);
     if (err) { setError(err.message); } else {
       setParts(prev => ({ ...prev, [logId]: prev[logId].map(p => p.id===part.id ? { ...p, approval_status: "Approved", approved_by: userRole?.name, approved_at: now, unit_cost: unitCost, total_cost: totalCost, fulfillment_type: fulfillment } : p) }));
+      logAudit({ entityType: "stock_adjustment", entityId: part.id, entityLabel: part.part_name, action: "approved", performedBy: userRole?.name, performedByRole: userRole?.role, details: `${fulfillment} · ${part.quantity} × $${unitCost}` });
       if (fulfillment === "Stock" && part.asset_part_id) {
         const { data: ap } = await supabase.from("asset_parts").select("stock_quantity").eq("id", part.asset_part_id).single();
         if (ap) await supabase.from("asset_parts").update({ stock_quantity: Math.max(0,(ap.stock_quantity||0)-part.quantity) }).eq("id", part.asset_part_id);
@@ -1535,6 +1547,7 @@ function MaintenanceModal({ asset, onClose, isAdmin, isSupervisor, isMaintenance
     const { error: err } = await supabase.from("spare_parts").update({ approval_status: "Rejected", rejection_reason: reason||null }).eq("id", part.id);
     if (err) { setError(err.message); } else {
       setParts(prev => ({ ...prev, [logId]: prev[logId].map(p => p.id===part.id ? { ...p, approval_status: "Rejected", rejection_reason: reason||null } : p) }));
+      logAudit({ entityType: "stock_adjustment", entityId: part.id, entityLabel: part.part_name, action: "rejected", performedBy: userRole?.name, performedByRole: userRole?.role, details: reason||null });
     }
     setSaving(false);
   };
@@ -2385,6 +2398,7 @@ function WorkOrders({ workOrders, setWorkOrders, loading, onAdd, isAdmin, isSupe
     const { error: err } = await supabase.from("work_orders").insert([record]);
     if (err) { setError(err.message); } else {
       onAdd(record);
+      logAudit({ entityType: "work_order", entityId: record.id, entityLabel: record.title, action: "created", performedBy: userRole?.name, performedByRole: userRole?.role, details: `${record.category||"—"} · ${record.priority}`, site: record.site });
       if (vendorName) {
         const { data: vd } = await supabase.from("vendors").select("id, open_orders").eq("name", vendorName).single();
         if (vd) await supabase.from("vendors").update({ open_orders: (vd.open_orders||0)+1 }).eq("id", vd.id);
@@ -2401,6 +2415,7 @@ function WorkOrders({ workOrders, setWorkOrders, loading, onAdd, isAdmin, isSupe
     const wo = workOrders.find(w => w.id === id);
     await supabase.from("work_orders").update({ status: val }).eq("id", id);
     setWorkOrders(prev => prev.map(w => w.id === id ? { ...w, status: val } : w));
+    if (wo && wo.status !== val) logAudit({ entityType: "work_order", entityId: id, entityLabel: wo.title, action: "status_changed", performedBy: userRole?.name, performedByRole: userRole?.role, details: `Status: ${wo.status} → ${val}`, site: wo.site });
     if (wo?.vendor && val === "Completed" && wo.status !== "Completed") {
       const { data: vd } = await supabase.from("vendors").select("id, open_orders").eq("name", wo.vendor).single();
       if (vd) await supabase.from("vendors").update({ open_orders: Math.max(0,(vd.open_orders||0)-1) }).eq("id", vd.id);
@@ -2763,6 +2778,7 @@ function TicketDetail({ ticket, allTickets, onClose, onUpdated, onChildAdded, on
     const { error: err } = await supabase.from("tickets").update({ status: newStatus }).eq("id", ticket.id);
     if (err) { setError(err.message); setSaving(false); return; }
     await logEvent("status_change", `${ticket.status} → ${newStatus}`);
+    if (ARCHIVED_TICKET_STATUSES.includes(newStatus)) logAudit({ entityType: "ticket", entityId: ticket.id, entityLabel: ticket.title, action: "closed", performedBy: userRole?.name, performedByRole: userRole?.role, details: `${ticket.status} → ${newStatus}`, site: ticket.site });
     onUpdated({ ...ticket, status: newStatus });
     setSaving(false);
   };
@@ -2861,6 +2877,7 @@ function TicketDetail({ ticket, allTickets, onClose, onUpdated, onChildAdded, on
     await supabase.from("ticket_events").insert([{ id: uid("TEV"), ticket_id: record.id, event_type: "created", note: `${t(lang,"subTicketOf")} ${ticket.title}`, by: userRole?.name||"—", department: userRole?.department||null }]);
     if (assignee) await notifyAssignee(assignee, `${t(lang,"assignedToTicket")}: ${record.title} (${record.id})`, record.id);
     await logEvent("sub_ticket_created", `${t(lang,"subTicketCreated")}: ${record.title}`);
+    logAudit({ entityType: "ticket", entityId: record.id, entityLabel: record.title, action: "created", performedBy: userRole?.name, performedByRole: userRole?.role, details: `${t(lang,"subTicketOf")} ${ticket.title}`, site: record.site });
     if (ticket.status === "Open") { await supabase.from("tickets").update({ status: "In Progress" }).eq("id", ticket.id); onUpdated({ ...ticket, status: "In Progress" }); }
     if (onChildAdded) onChildAdded(record);
     setSubForm({ title: "", category: ticket.category||"General Maintenance", priority: "Medium", assignee: "", vendor: "", departments: [], target_date: "" });
@@ -3137,6 +3154,7 @@ function Tickets({ userRole, isAdmin, isSupervisor, isMaintenance, isEngineer, t
     const { error: err } = await supabase.from("tickets").insert([record]);
     if (err) { setError(err.message); setSaving(false); return; }
     await supabase.from("ticket_events").insert([{ id: uid("TEV"), ticket_id: record.id, event_type: "created", note: form.description||null, by: userRole?.name||"—", department: userRole?.department||null }]);
+    logAudit({ entityType: "ticket", entityId: record.id, entityLabel: record.title, action: "created", performedBy: userRole?.name, performedByRole: userRole?.role, details: `${record.category||"—"} · ${record.priority}`, site: record.site });
     for (const file of photoFiles) {
       const path = `ticket-photos/${record.id}/${Date.now()}-${file.name}`;
       const { error: upErr } = await supabase.storage.from("asset-documents").upload(path, file);
@@ -3401,7 +3419,7 @@ function SiteDocumentsModal({ site, onClose, lang, userRole, isAdmin }) {
     const finalDocType = docType==="Other" ? otherLabel.trim() : docType;
     const record = { id: uid("SDOC"), site, document_type: finalDocType, file_name: file.name, file_path: path, issue_date: issueDate||null, expiry_date: expiryDate||null, notes: notes||null, uploaded_by: userRole?.name||"—" };
     const { error: err } = await supabase.from("site_documents").insert([record]);
-    if (err) { setError(err.message); } else { setDocs(prev => [record, ...prev]); setNotes(""); setIssueDate(""); setExpiryDate(""); setOtherLabel(""); }
+    if (err) { setError(err.message); } else { setDocs(prev => [record, ...prev]); logAudit({ entityType: "site_document", entityId: record.id, entityLabel: finalDocType, action: "uploaded", performedBy: userRole?.name, performedByRole: userRole?.role, details: `${record.file_name}${expiryDate?` · Expires: ${expiryDate}`:""}`, site }); setNotes(""); setIssueDate(""); setExpiryDate(""); setOtherLabel(""); }
     setUploading(false);
     e.target.value = "";
   };
@@ -3410,6 +3428,7 @@ function SiteDocumentsModal({ site, onClose, lang, userRole, isAdmin }) {
     await supabase.storage.from("asset-documents").remove([doc.file_path]);
     await supabase.from("site_documents").delete().eq("id", doc.id);
     setDocs(prev => prev.filter(d => d.id !== doc.id));
+    logAudit({ entityType: "site_document", entityId: doc.id, entityLabel: doc.document_type, action: "deleted", performedBy: userRole?.name, performedByRole: userRole?.role, details: doc.file_name, site });
   };
 
   const docUrl = (doc) => supabase.storage.from("asset-documents").getPublicUrl(doc.file_path).data.publicUrl;
@@ -3727,7 +3746,7 @@ function InsuranceManagement({ assets, isAdmin, lang, sites }) {
   );
 }
 
-function PurchaseOrders({ assets, isAdmin, lang }) {
+function PurchaseOrders({ assets, isAdmin, lang, userRole }) {
   const [pos, setPos] = useState([]);
   const [items, setItems] = useState([]);
   const [pendingParts, setPendingParts] = useState([]);
@@ -3777,6 +3796,7 @@ function PurchaseOrders({ assets, isAdmin, lang }) {
     const record = { id: poId, po_number: form.po_number || null, vendor: form.vendor, status: "Requested", order_date: form.order_date || null, notes: form.notes || null, created_at: new Date().toISOString() };
     const { error: err } = await supabase.from("purchase_orders").insert([record]);
     if (err) { setError(err.message); setSaving(false); return; }
+    logAudit({ entityType: "purchase_order", entityId: poId, entityLabel: form.po_number||poId, action: "created", performedBy: userRole?.name, performedByRole: userRole?.role, details: `Vendor: ${form.vendor}` });
     const pendingRecords = pendingParts.filter(p => selectedPending.includes(p.id)).map(p => {
       const asset = assets.find(a => a.id === p.asset_id);
       return { id: uid("POI"), po_id: poId, spare_part_id: p.id, part_name: p.part_name, part_number: p.part_number || null, model: asset?.model || null, asset_id: p.asset_id || null, asset_name: asset?.name || null, quantity: p.quantity, unit_cost: p.unit_cost, total_cost: (p.quantity || 1) * (p.unit_cost || 0) };
@@ -3793,8 +3813,10 @@ function PurchaseOrders({ assets, isAdmin, lang }) {
   };
 
   const updateStatus = async (poId, status) => {
+    const target = pos.find(p => p.id===poId);
     await supabase.from("purchase_orders").update({ status }).eq("id", poId);
     setPos(prev => prev.map(p => p.id === poId ? { ...p, status } : p));
+    if (target && target.status!==status) logAudit({ entityType: "purchase_order", entityId: poId, entityLabel: target.po_number||poId, action: "status_changed", performedBy: userRole?.name, performedByRole: userRole?.role, details: `Status: ${target.status} → ${status}` });
   };
 
   const deletePO = async (poId) => {
@@ -4086,7 +4108,7 @@ const filtered = assets.filter(a =>
     setSaving(true); setError(null);
     const record = { id: uid("AST"), name: form.name, asset_code: form.asset_code||null, category: form.category, subcategory: form.subcategory||null, location: form.location, value: form.value, owner: form.owner||null, brand: form.brand||null, model: form.model||null, serial_number: form.serial_number||null, manufacture_date: form.manufacture_date||null, technical_specs: form.technical_specs||null, status: "Operational", last_service: TODAY, next_service: form.next_service||null, pm_frequency: parseInt(form.pm_frequency)||1, pm_task: form.pm_task||"Scheduled Maintenance", last_pm_date: null, invoice_number: form.invoice_number||null, po_number: form.po_number||null, purchase_date: form.purchase_date||null };
     const { error: err } = await supabase.from("assets").insert([record]);
-    if (err) { setError(assetDbErrorMessage(err, lang)); } else { onAdd(record); setForm({ name: "", asset_code: "", category: "", subcategory: "", location: "— Select Site —", value: "", owner: "", brand: "", model: "", serial_number: "", manufacture_date: "", technical_specs: "", next_service: "", pm_frequency: "1", pm_task: "", invoice_number: "", po_number: "", purchase_date: "" }); setShowForm(false); }
+    if (err) { setError(assetDbErrorMessage(err, lang)); } else { onAdd(record); logAudit({ entityType: "asset", entityId: record.id, entityLabel: record.name, action: "created", performedBy: userRole?.name, performedByRole: userRole?.role, details: `${record.category||"—"} · ${record.location}`, site: record.location }); setForm({ name: "", asset_code: "", category: "", subcategory: "", location: "— Select Site —", value: "", owner: "", brand: "", model: "", serial_number: "", manufacture_date: "", technical_specs: "", next_service: "", pm_frequency: "1", pm_task: "", invoice_number: "", po_number: "", purchase_date: "" }); setShowForm(false); }
     setSaving(false);
   };
 
@@ -4099,7 +4121,12 @@ const filtered = assets.filter(a =>
     win.document.close();
   };
 
-  const updateStatus = async (id,val) => { await supabase.from("assets").update({ status: val }).eq("id",id); setAssets(prev => prev.map(a => a.id===id?{...a,status:val}:a)); };
+  const updateStatus = async (id,val) => {
+    const target = assets.find(a => a.id===id);
+    await supabase.from("assets").update({ status: val }).eq("id",id);
+    setAssets(prev => prev.map(a => a.id===id?{...a,status:val}:a));
+    if (target && target.status!==val) logAudit({ entityType: "asset", entityId: id, entityLabel: target.name, action: "status_changed", performedBy: userRole?.name, performedByRole: userRole?.role, details: `Status: ${target.status} → ${val}`, site: target.location });
+  };
 
   const printAssetHistory = async (asset) => {
     setPrintingHistoryId(asset.id);
@@ -4265,9 +4292,15 @@ const filtered = assets.filter(a =>
         notifyTransfer(updated, editItem.location, updated.location);
       }
       setEditItem(null); setError(null);
+      logAudit({ entityType: "asset", entityId: updated.id, entityLabel: updated.name, action: "updated", performedBy: userRole?.name, performedByRole: userRole?.role, details: editItem && editItem.location !== updated.location ? `Site: ${editItem.location} → ${updated.location}` : "Details edited", site: updated.location });
     } else setError(assetDbErrorMessage(err, lang));
   };
-  const confirmDelete = async () => { await supabase.from("assets").delete().eq("id",deleteItem.id); setAssets(prev => prev.filter(a => a.id!==deleteItem.id)); setDeleteItem(null); };
+  const confirmDelete = async () => {
+    await supabase.from("assets").delete().eq("id",deleteItem.id);
+    setAssets(prev => prev.filter(a => a.id!==deleteItem.id));
+    logAudit({ entityType: "asset", entityId: deleteItem.id, entityLabel: deleteItem.name, action: "deleted", performedBy: userRole?.name, performedByRole: userRole?.role, site: deleteItem.location });
+    setDeleteItem(null);
+  };
 
   return (
     <div>
@@ -6550,7 +6583,7 @@ function PendingApprovals({ userRole, isAdmin, lang, assets, vendors, onJumpToBr
     </div>
   );
 }
-function UserManagement({ lang, sites }) {
+function UserManagement({ lang, sites, userRole }) {
   const [users, setUsers] = useState([]); const [loading, setLoading] = useState(true); const [showForm, setShowForm] = useState(false); const [saving, setSaving] = useState(false); const [error, setError] = useState(null); const [success, setSuccess] = useState(null);
   const [identifierType, setIdentifierType] = useState("email"); // "email" | "phone"
   const [form, setForm] = useState({ email: "", phone: "", password: "", name: "", role: "operations", site: "", department: "", supervised_sites: [], supervised_categories: [], can_report_breakdowns: true, can_open_tickets: true });
@@ -6587,10 +6620,12 @@ function UserManagement({ lang, sites }) {
         });
         const result = await res.json();
         if (!res.ok) { setError(result.error || "Failed to create account."); setSaving(false); return; }
+        logAudit({ entityType: "user", entityId: result.email||form.email||form.phone, entityLabel: form.name, action: "created", performedBy: userRole?.name, performedByRole: userRole?.role, details: `Role: ${form.role}`, site: form.site||null });
       } catch { setError("Failed to reach account creation service."); setSaving(false); return; }
     } else {
       // No password — just updating an existing account's role/permissions.
       let record;
+      const existingByEmail = users.find(u => u.email === form.email);
       if (identifierType === "phone") {
         const existing = users.find(u => u.phone === form.phone);
         if (!existing) { setError(t(lang,"noAccountForPhone")); setSaving(false); return; }
@@ -6600,11 +6635,22 @@ function UserManagement({ lang, sites }) {
       }
       const { error: err } = await supabase.from("user_roles").upsert([record], { onConflict: "email" });
       if (err) { setError(err.message); setSaving(false); return; }
+      const prevUser = identifierType === "phone" ? users.find(u => u.phone === form.phone) : existingByEmail;
+      const changeNotes = [];
+      if (prevUser && prevUser.role !== form.role) changeNotes.push(`Role: ${prevUser.role} → ${form.role}`);
+      if (prevUser && prevUser.can_report_breakdowns !== form.can_report_breakdowns) changeNotes.push(`Can report breakdowns: ${form.can_report_breakdowns}`);
+      if (prevUser && prevUser.can_open_tickets !== form.can_open_tickets) changeNotes.push(`Can open tickets: ${form.can_open_tickets}`);
+      logAudit({ entityType: "user", entityId: record.email||record.phone, entityLabel: record.name, action: prevUser?"updated":"created", performedBy: userRole?.name, performedByRole: userRole?.role, details: changeNotes.length?changeNotes.join(" · "):`Role: ${form.role}`, site: record.site||null });
     }
     setSuccess("✓"); resetForm(); setShowForm(false); loadUsers();
     setSaving(false);
   };
-  const deleteUser = async (id) => { await supabase.from("user_roles").delete().eq("id",id); setUsers(prev => prev.filter(u => u.id!==id)); };
+  const deleteUser = async (id) => {
+    const target = users.find(u => u.id===id);
+    await supabase.from("user_roles").delete().eq("id",id);
+    setUsers(prev => prev.filter(u => u.id!==id));
+    if (target) logAudit({ entityType: "user", entityId: target.email||target.phone||id, entityLabel: target.name, action: "deleted", performedBy: userRole?.name, performedByRole: userRole?.role, details: `Role: ${target.role}` });
+  };
   const startEdit = (u) => {
     setForm({ email: u.email||"", phone: u.phone||"", password: "", name: u.name||"", role: u.role||"operations", site: u.site||"", department: u.department||"", supervised_sites: u.supervised_sites||[], supervised_categories: u.supervised_categories||[], can_report_breakdowns: u.can_report_breakdowns !== false, can_open_tickets: u.can_open_tickets !== false });
     setIdentifierType(u.phone ? "phone" : "email");
@@ -6972,6 +7018,118 @@ function SitesManagement({ sites, setSites, lang, userRole, isAdmin }) {
   );
 }
 
+const AUDIT_ENTITY_LABELS = { user: "User", asset: "Asset", work_order: "Work Order", maintenance_log: "Maintenance Log", breakdown: "Breakdown", issue: "Issue", ticket: "Ticket", checklist_execution: "Checklist", purchase_order: "Purchase Order", stock_adjustment: "Stock Adjustment", site_document: "Site Document" };
+const AUDIT_ACTION_COLOR = (a) => ({ created: C.green, updated: C.blue, deleted: C.red, status_changed: C.accent, approved: C.green, rejected: C.red, closed: C.green, generated: C.blue, uploaded: C.purple }[a] || C.muted);
+
+function AuditTrail({ lang, sites }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [entityFilter, setEntityFilter] = useState("All");
+  const [actionFilter, setActionFilter] = useState("All");
+  const [siteFilter, setSiteFilter] = useState("All");
+  const [userFilter, setUserFilter] = useState("All");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [search, setSearch] = useState("");
+
+  useEffect(() => { loadRows(); }, []);
+  const loadRows = async () => {
+    setLoading(true);
+    const { data } = await supabase.from("audit_log").select("*").order("created_at", { ascending: false }).limit(1000);
+    setRows(data || []);
+    setLoading(false);
+  };
+
+  const entityOptions = [...new Set(rows.map(r => r.entity_type))].sort();
+  const actionOptions = [...new Set(rows.map(r => r.action))].sort();
+  const userOptions = [...new Set(rows.map(r => r.performed_by).filter(Boolean))].sort();
+
+  const filtered = rows
+    .filter(r => entityFilter==="All" || r.entity_type===entityFilter)
+    .filter(r => actionFilter==="All" || r.action===actionFilter)
+    .filter(r => siteFilter==="All" || r.site===siteFilter)
+    .filter(r => userFilter==="All" || r.performed_by===userFilter)
+    .filter(r => !fromDate || r.created_at >= fromDate)
+    .filter(r => !toDate || r.created_at <= `${toDate}T23:59:59`)
+    .filter(r => !search.trim() || [r.entity_label, r.details, r.performed_by].filter(Boolean).some(v => v.toLowerCase().includes(search.trim().toLowerCase())));
+
+  const exportPDF = () => {
+    applyPlugin(jsPDF);
+    const doc = new jsPDF();
+    doc.setFillColor(249,115,22); doc.rect(0,0,220,28,"F"); doc.setTextColor(255,255,255); doc.setFontSize(18); doc.setFont("helvetica","bold"); doc.text("FACILITY COMMAND",14,12); doc.setFontSize(10); doc.setFont("helvetica","normal"); doc.text("Audit Trail",14,20); doc.text(`Generated: ${new Date().toLocaleString("en-GB")}${fromDate?` · From: ${fromDate}`:""}${toDate?` · To: ${toDate}`:""}`,14,26);
+    doc.setTextColor(0,0,0);
+    doc.autoTable({
+      startY: 34,
+      head: [["Date/Time","Entity","Action","Performed By (Role)","Details","Site"]],
+      body: filtered.map(r => [fmtDateTime(r.created_at), `${AUDIT_ENTITY_LABELS[r.entity_type]||r.entity_type}${r.entity_label?`: ${r.entity_label}`:""}`, r.action, `${r.performed_by||"—"}${r.performed_by_role?` (${r.performed_by_role})`:""}`, r.details||"—", r.site||"—"]),
+      headStyles: { fillColor: [249,115,22], textColor: 255 }, alternateRowStyles: { fillColor: [245,245,245] }, margin: { left: 14, right: 14 }, styles: { fontSize: 7 },
+    });
+    doc.save(`Audit_Trail_${TODAY}.pdf`);
+  };
+
+  const exportExcel = () => {
+    const wb = XLSX.utils.book_new();
+    const data = filtered.map(r => ({ "Date/Time": fmtDateTime(r.created_at), "Entity Type": AUDIT_ENTITY_LABELS[r.entity_type]||r.entity_type, "Entity": r.entity_label||"—", "Action": r.action, "Performed By": r.performed_by||"—", "Role": r.performed_by_role||"—", "Details": r.details||"—", "Site": r.site||"—" }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), "Audit Trail");
+    XLSX.writeFile(wb, `Audit_Trail_${TODAY}.xlsx`);
+  };
+
+  return (
+    <div>
+      <div style={{ marginBottom: 20 }}>
+        <div style={{ fontSize: 15, fontWeight: 700, color: C.text, marginBottom: 4 }}>📜 {t(lang,"auditTrail")}</div>
+        <div style={{ fontSize: 13, color: C.muted }}>{t(lang,"auditTrailHint")}</div>
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 18, alignItems: "center" }}>
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder={t(lang,"search")||"Search"} style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 6, padding: "7px 12px", color: C.text, fontSize: 13, flex: "1 1 180px" }} />
+        <select value={entityFilter} onChange={e => setEntityFilter(e.target.value)} style={{ background: C.card, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, padding: "7px 10px", fontSize: 12 }}>
+          <option value="All">{t(lang,"all")} Types</option>
+          {entityOptions.map(e => <option key={e} value={e}>{AUDIT_ENTITY_LABELS[e]||e}</option>)}
+        </select>
+        <select value={actionFilter} onChange={e => setActionFilter(e.target.value)} style={{ background: C.card, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, padding: "7px 10px", fontSize: 12 }}>
+          <option value="All">{t(lang,"all")} Actions</option>
+          {actionOptions.map(a => <option key={a} value={a}>{a}</option>)}
+        </select>
+        <select value={userFilter} onChange={e => setUserFilter(e.target.value)} style={{ background: C.card, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, padding: "7px 10px", fontSize: 12 }}>
+          <option value="All">{t(lang,"all")} Users</option>
+          {userOptions.map(u => <option key={u} value={u}>{u}</option>)}
+        </select>
+        <select value={siteFilter} onChange={e => setSiteFilter(e.target.value)} style={{ background: C.card, color: C.text, border: `1px solid ${C.border}`, borderRadius: 6, padding: "7px 10px", fontSize: 12 }}>
+          <option value="All">{t(lang,"all")} {t(lang,"site")}</option>
+          {(sites||[]).filter(s => s !== "— Select Site —").map(s => <option key={s} value={s}>{s}</option>)}
+        </select>
+        <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 6, padding: "6px 10px", color: C.text, fontSize: 12 }} />
+        <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 6, padding: "6px 10px", color: C.text, fontSize: 12 }} />
+        <button onClick={exportExcel} disabled={filtered.length===0} style={{ background: C.green+"22", color: C.green, border: `1px solid ${C.green}44`, borderRadius: 6, padding: "8px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>{t(lang,"exportExcel")}</button>
+        <button onClick={exportPDF} disabled={filtered.length===0} style={{ background: C.red+"22", color: C.red, border: `1px solid ${C.red}44`, borderRadius: 6, padding: "8px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>📄 {t(lang,"exportPDF")}</button>
+      </div>
+      {loading ? <Spinner lang={lang} /> : filtered.length===0 ? (
+        <div style={{ textAlign: "center", padding: 40, color: C.muted, fontSize: 13 }}>{t(lang,"noAuditEntriesFound")}</div>
+      ) : (
+        <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, padding: 16, overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+            <thead><tr style={{ borderBottom: `1px solid ${C.border}` }}>
+              {[t(lang,"date"),"Entity","Action",t(lang,"performedBy"),t(lang,"descriptionNotes"),t(lang,"site")].map(h => <th key={h} style={{ textAlign: "left", padding: "8px 10px", fontSize: 10, color: C.muted, fontWeight: 600, textTransform: "uppercase" }}>{h}</th>)}
+            </tr></thead>
+            <tbody>
+              {filtered.slice(0,300).map((r,i) => (
+                <tr key={r.id} style={{ borderBottom: `1px solid ${C.border}22`, background: i%2===0?"transparent":C.surface+"44" }}>
+                  <td style={{ padding: "8px 10px", color: C.subtle, whiteSpace: "nowrap" }}>{fmtDateTime(r.created_at)}</td>
+                  <td style={{ padding: "8px 10px", color: C.text, fontWeight: 600 }}>{AUDIT_ENTITY_LABELS[r.entity_type]||r.entity_type}{r.entity_label?<div style={{ fontSize: 11, color: C.muted, fontWeight: 400 }}>{r.entity_label}</div>:null}</td>
+                  <td style={{ padding: "8px 10px" }}><Badge label={r.action} color={AUDIT_ACTION_COLOR(r.action)} /></td>
+                  <td style={{ padding: "8px 10px", color: C.subtle }}>{r.performed_by||"—"}{r.performed_by_role?<div style={{ fontSize: 11, color: C.muted }}>{r.performed_by_role}</div>:null}</td>
+                  <td style={{ padding: "8px 10px", color: C.subtle }}>{r.details||"—"}</td>
+                  <td style={{ padding: "8px 10px", color: C.subtle }}>{r.site||"—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [session, setSession] = useState(null); const [authLoading, setAuthLoading] = useState(true);
   const [userRole, setUserRole] = useState({ role: "operations", name: "", site: "", language: "en" });
@@ -7075,7 +7233,7 @@ export default function App() {
     ...(isMaintenance ? [t(lang,"calendar")] : []),
     ...(isEngineer ? [t(lang,"insurance"), t(lang,"purchaseOrders")] : []),
     ...(isSupervisor ? [t(lang,"partsCatalogMgmt")] : []),
-    ...(isAdmin ? [t(lang,"users"), t(lang,"sitesManagement")] : []),
+    ...(isAdmin ? [t(lang,"users"), t(lang,"sitesManagement"), t(lang,"auditTrail")] : []),
   ];
   const activeTab = tab || tabs[0];
 
@@ -7134,7 +7292,7 @@ export default function App() {
         {activeTab===t(lang,"breakdownsAndIssues") && <Breakdowns userRole={userRole} assets={assets} setAssets={setAssets} vendors={vendors} workOrders={workOrders} setWorkOrders={setWorkOrders} technicians={technicians} lang={lang} setIssuesFromParent={setIssues} isMaintenance={isMaintenance} isSupervisor={isSupervisor} isEngineer={isEngineer} />}
         {activeTab===t(lang,"tickets") && <Tickets userRole={userRole} isAdmin={isAdmin} isSupervisor={isSupervisor} isMaintenance={isMaintenance} isEngineer={isEngineer} technicians={technicians} assets={assets} workOrders={workOrders} setWorkOrders={setWorkOrders} vendors={vendors} lang={lang} sites={siteNames} />}
         {activeTab===t(lang,"insurance") && isEngineer && <InsuranceManagement assets={assets} isAdmin={isAdmin} lang={lang} sites={siteNames} />}
-        {activeTab===t(lang,"purchaseOrders") && isEngineer && <PurchaseOrders assets={assets} isAdmin={isAdmin} lang={lang} />}
+        {activeTab===t(lang,"purchaseOrders") && isEngineer && <PurchaseOrders assets={assets} isAdmin={isAdmin} lang={lang} userRole={userRole} />}
         {activeTab===t(lang,"workOrders") && <WorkOrders workOrders={workOrders} setWorkOrders={setWorkOrders} loading={loading.workOrders} onAdd={r => setWorkOrders(p => [r,...p])} isAdmin={isAdmin} isSupervisor={isSupervisor} isMaintenance={isMaintenance} isEngineer={isEngineer} technicians={technicians} vendors={vendors} assets={assets} lang={lang} userRole={userRole} sites={siteNames} />}
         {activeTab===t(lang,"assets") && <Assets assets={assets} setAssets={setAssets} loading={loading.assets} onAdd={r => setAssets(p => [r,...p])} isAdmin={isAdmin} isSupervisor={isSupervisor} isMaintenance={isMaintenance} isEngineer={isEngineer} vendors={vendors} lang={lang} userRole={userRole} sites={siteNames} />}
         {activeTab===t(lang,"vendors") && <Vendors vendors={vendors} setVendors={setVendors} loading={loading.vendors} onAdd={r => setVendors(p => [r,...p])} isAdmin={isAdmin} lang={lang} />}
@@ -7142,8 +7300,9 @@ export default function App() {
         {activeTab===t(lang,"reports") && <Reports workOrders={workOrders} assets={assets} vendors={vendors} lang={lang} issues={issues} isSupervisor={isSupervisor} sites={siteNames} />}
         {activeTab===t(lang,"calendar") && <MaintenanceCalendar workOrders={workOrders} assets={assets} lang={lang} />}
         {activeTab===t(lang,"partsCatalogMgmt") && isSupervisor && <PartsCatalogMgmt lang={lang} isAdmin={isAdmin} isSupervisor={isSupervisor} isEngineer={isEngineer} userRole={userRole} />}
-        {activeTab===t(lang,"users") && isAdmin && <UserManagement lang={lang} sites={siteNames} />}
+        {activeTab===t(lang,"users") && isAdmin && <UserManagement lang={lang} sites={siteNames} userRole={userRole} />}
         {activeTab===t(lang,"sitesManagement") && isAdmin && <SitesManagement sites={sites} setSites={setSites} lang={lang} userRole={userRole} isAdmin={isAdmin} />}
+        {activeTab===t(lang,"auditTrail") && isAdmin && <AuditTrail lang={lang} sites={siteNames} />}
       </div>
     </div>
   );
