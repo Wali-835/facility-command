@@ -337,6 +337,24 @@ export default function AssetPage() {
     });
   }, []);
 
+  // Auto sign-out after 15 minutes of inactivity, with a 60s warning first.
+  const [idleWarning, setIdleWarning] = useState(false);
+  useEffect(() => {
+    if (!userRole) { setIdleWarning(false); return; }
+    const IDLE_LIMIT_MS = 15 * 60 * 1000;
+    const WARNING_MS = 60 * 1000;
+    let lastActivity = Date.now();
+    const bump = () => { lastActivity = Date.now(); setIdleWarning(false); };
+    const events = ["mousemove","keydown","mousedown","click","scroll","touchstart"];
+    events.forEach(e => window.addEventListener(e, bump, { passive: true }));
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - lastActivity;
+      if (elapsed >= IDLE_LIMIT_MS) { supabase.auth.signOut(); setUserRole(null); }
+      else if (elapsed >= IDLE_LIMIT_MS - WARNING_MS) { setIdleWarning(true); }
+    }, 1000);
+    return () => { events.forEach(e => window.removeEventListener(e, bump)); clearInterval(interval); };
+  }, [userRole]);
+
   const loadAsset = async () => {
     const { data } = await supabase.from("assets").select("*").eq("id", assetId).single();
     if (data) setAsset(data);
@@ -386,8 +404,21 @@ export default function AssetPage() {
     if (!identifier || !password) { setError("Please fill all fields."); return; }
     setSigning(true);
     const loginEmail = loginMode === "phone" ? `${identifier.replace(/\D/g,"")}@facility-command.local` : identifier;
-    const { error: err } = await supabase.auth.signInWithPassword({ email: loginEmail, password });
-    if (err) { setError(err.message); setSigning(false); return; }
+    try {
+      const res = await fetch("https://evwsdzqgvrwbjusjmrdc.supabase.co/functions/v1/secure-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: loginEmail, password }),
+      });
+      const result = await res.json();
+      if (!res.ok) { setError(result.error || "Sign-in failed."); setSigning(false); return; }
+      const { error: sessErr } = await supabase.auth.setSession({ access_token: result.access_token, refresh_token: result.refresh_token });
+      if (sessErr) { setError(sessErr.message); setSigning(false); return; }
+    } catch {
+      setError("Failed to reach sign-in service.");
+      setSigning(false);
+      return;
+    }
     const { data } = await supabase.from("user_roles").select("*").eq("email", loginEmail).single();
     setUserRole(data || { role: "operations", name: loginEmail });
     if (data?.language) setLang(data.language);
@@ -638,6 +669,17 @@ export default function AssetPage() {
 
   return (
     <div style={{ minHeight: "100vh", background: C.bg, fontFamily: "Arial, sans-serif", color: C.text, maxWidth: 520, margin: "0 auto", padding: 16 }}>
+
+      {idleWarning && (
+        <div style={{ position: "fixed", inset: 0, background: "#000000cc", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 3000, padding: 16 }}>
+          <div style={{ background: C.card, border: `2px solid ${C.yellow}44`, borderRadius: 12, padding: 28, maxWidth: 360, textAlign: "center" }}>
+            <div style={{ fontSize: 32, marginBottom: 10 }}>⏳</div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: C.text, marginBottom: 8 }}>Still there?</div>
+            <div style={{ fontSize: 13, color: C.muted, marginBottom: 20 }}>You've been inactive for a while. You'll be signed out in 60 seconds for security.</div>
+            <Btn onClick={() => setIdleWarning(false)} color={C.accent}>Stay Signed In</Btn>
+          </div>
+        </div>
+      )}
 
       {/* Header */}
       <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>

@@ -1738,8 +1738,19 @@ function LoginScreen({ lang }) {
     if (!identifier || !password) { setError(t(lang,"enterEmail")); return; }
     setLoading(true); setError(null);
     const email = mode === "phone" ? `${identifier.replace(/\D/g,"")}@facility-command.local` : identifier;
-    const { error: err } = await supabase.auth.signInWithPassword({ email, password });
-    if (err) setError(err.message);
+    try {
+      const res = await fetch("https://evwsdzqgvrwbjusjmrdc.supabase.co/functions/v1/secure-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      const result = await res.json();
+      if (!res.ok) { setError(result.error || t(lang,"signInFailed")); setLoading(false); return; }
+      const { error: sessErr } = await supabase.auth.setSession({ access_token: result.access_token, refresh_token: result.refresh_token });
+      if (sessErr) setError(sessErr.message);
+    } catch {
+      setError(t(lang,"signInServiceUnreachable"));
+    }
     setLoading(false);
   };
   return (
@@ -6651,6 +6662,13 @@ function UserManagement({ lang, sites, userRole }) {
     setUsers(prev => prev.filter(u => u.id!==id));
     if (target) logAudit({ entityType: "user", entityId: target.email||target.phone||id, entityLabel: target.name, action: "deleted", performedBy: userRole?.name, performedByRole: userRole?.role, details: `Role: ${target.role}` });
   };
+  const unlockUser = async (u) => {
+    const { error: err } = await supabase.from("user_roles").update({ locked: false, failed_login_attempts: 0, locked_at: null }).eq("id", u.id);
+    if (!err) {
+      setUsers(prev => prev.map(x => x.id===u.id ? { ...x, locked: false, failed_login_attempts: 0, locked_at: null } : x));
+      logAudit({ entityType: "user", entityId: u.email||u.phone||u.id, entityLabel: u.name, action: "updated", performedBy: userRole?.name, performedByRole: userRole?.role, details: "Account unlocked" });
+    }
+  };
   const startEdit = (u) => {
     setForm({ email: u.email||"", phone: u.phone||"", password: "", name: u.name||"", role: u.role||"operations", site: u.site||"", department: u.department||"", supervised_sites: u.supervised_sites||[], supervised_categories: u.supervised_categories||[], can_report_breakdowns: u.can_report_breakdowns !== false, can_open_tickets: u.can_open_tickets !== false });
     setIdentifierType(u.phone ? "phone" : "email");
@@ -6761,7 +6779,10 @@ function UserManagement({ lang, sites, userRole }) {
             <div key={u.id} style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, padding: 18 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
                 <div><div style={{ fontSize: 15, fontWeight: 700, color: C.text }}>{u.name}</div><div style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>{u.phone ? `📱 ${u.phone}` : u.email}</div></div>
-                <span style={{ background: roleColor(u.role)+"22", color: roleColor(u.role), border: `1px solid ${roleColor(u.role)}44`, borderRadius: 4, padding: "3px 10px", fontSize: 12, fontWeight: 700, textTransform: "uppercase" }}>{roleIcon(u.role)} {u.role}</span>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-end" }}>
+                  <span style={{ background: roleColor(u.role)+"22", color: roleColor(u.role), border: `1px solid ${roleColor(u.role)}44`, borderRadius: 4, padding: "3px 10px", fontSize: 12, fontWeight: 700, textTransform: "uppercase" }}>{roleIcon(u.role)} {u.role}</span>
+                  {u.locked && <Badge label={`🔒 ${t(lang,"accountLocked")}`} color={C.red} />}
+                </div>
               </div>
               {u.site && <div style={{ fontSize: 12, color: C.muted, marginBottom: 4 }}>📍 {u.site}</div>}
               {u.department && <div style={{ fontSize: 12, color: C.muted, marginBottom: 8 }}>🏢 {u.department}</div>}
@@ -6775,8 +6796,9 @@ function UserManagement({ lang, sites, userRole }) {
                 <span style={{ fontSize: 11, color: u.can_report_breakdowns!==false?C.green:C.muted }}>{u.can_report_breakdowns!==false?"✅":"🚫"} {t(lang,"canReportBreakdowns")}</span>
                 <span style={{ fontSize: 11, color: u.can_open_tickets!==false?C.green:C.muted }}>{u.can_open_tickets!==false?"✅":"🚫"} {t(lang,"canOpenTickets")}</span>
               </div>
-              <div style={{ display: "flex", gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <Btn small variant="secondary" onClick={() => startEdit(u)}>{t(lang,"edit")}</Btn>
+                {u.locked && <Btn small color={C.green} onClick={() => unlockUser(u)}>🔓 {t(lang,"unlock")}</Btn>}
                 <Btn small variant="danger" onClick={() => deleteUser(u.id)}>{t(lang,"remove")}</Btn>
               </div>
             </div>
@@ -7161,6 +7183,24 @@ export default function App() {
     }
   }, [session]);
 
+  // Auto sign-out after 15 minutes of inactivity, with a 60s warning first.
+  const [idleWarning, setIdleWarning] = useState(false);
+  useEffect(() => {
+    if (!session) { setIdleWarning(false); return; }
+    const IDLE_LIMIT_MS = 15 * 60 * 1000;
+    const WARNING_MS = 60 * 1000;
+    let lastActivity = Date.now();
+    const bump = () => { lastActivity = Date.now(); setIdleWarning(false); };
+    const events = ["mousemove","keydown","mousedown","click","scroll","touchstart"];
+    events.forEach(e => window.addEventListener(e, bump, { passive: true }));
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - lastActivity;
+      if (elapsed >= IDLE_LIMIT_MS) { supabase.auth.signOut(); }
+      else if (elapsed >= IDLE_LIMIT_MS - WARNING_MS) { setIdleWarning(true); }
+    }, 1000);
+    return () => { events.forEach(e => window.removeEventListener(e, bump)); clearInterval(interval); };
+  }, [session]);
+
   const toggleLanguage = async () => {
     const newLang = lang === "en" ? "ar" : "en";
     setLang(newLang);
@@ -7239,6 +7279,16 @@ export default function App() {
 
   return (
     <div style={{ minHeight: "100vh", background: C.bg, fontFamily: "'DM Sans', sans-serif", color: C.text }}>
+      {idleWarning && (
+        <div style={{ position: "fixed", inset: 0, background: "#000000cc", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 3000, padding: 16 }}>
+          <div style={{ background: C.card, border: `2px solid ${C.yellow}44`, borderRadius: 12, padding: 28, maxWidth: 400, textAlign: "center" }}>
+            <div style={{ fontSize: 32, marginBottom: 10 }}>⏳</div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: C.text, marginBottom: 8 }}>{t(lang,"sessionExpiringTitle")}</div>
+            <div style={{ fontSize: 13, color: C.muted, marginBottom: 20 }}>{t(lang,"sessionExpiringBody")}</div>
+            <Btn onClick={() => setIdleWarning(false)} color={C.accent}>{t(lang,"staySignedIn")}</Btn>
+          </div>
+        </div>
+      )}
       <div style={{ background: C.surface, borderBottom: `1px solid ${C.border}`, padding: "0 16px" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", minHeight: 58, flexWrap: "wrap", gap: 8, padding: "8px 0" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
