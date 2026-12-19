@@ -407,7 +407,7 @@ export default function AssetPage() {
     try {
       const res = await fetch("https://evwsdzqgvrwbjusjmrdc.supabase.co/functions/v1/secure-login", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "apikey": import.meta.env.VITE_SUPABASE_ANON_KEY, "Authorization": `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}` },
         body: JSON.stringify({ email: loginEmail, password }),
       });
       const result = await res.json();
