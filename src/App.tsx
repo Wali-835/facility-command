@@ -6594,9 +6594,133 @@ function PendingApprovals({ userRole, isAdmin, lang, assets, vendors, onJumpToBr
     </div>
   );
 }
+
+// ─── Roles & authorities ───────────────────────────────────────────────────
+// Documents what each role (plus the two per-user override flags) can
+// actually do, derived from the real isAdmin/isSupervisor/isMaintenance/
+// isEngineer gates used throughout this file. Read-only reference — it
+// doesn't change enforcement, it just shows it accurately in one place.
+const ALL_ROLES = ["requester","operations","maintenance","supervisor","engineer","admin"];
+const AUTHORITY_ITEMS = [
+  { section: "Core", key: "view_overview", label: "View Overview dashboard", roles: ALL_ROLES },
+  { section: "Core", key: "view_breakdowns", label: "View Breakdowns & Issues", roles: ALL_ROLES },
+  { section: "Core", key: "report_breakdowns", label: "Report a breakdown or issue", roles: ALL_ROLES, perUserFlag: "can_report_breakdowns" },
+  { section: "Core", key: "view_tickets", label: "View Tickets", roles: ALL_ROLES },
+  { section: "Core", key: "open_tickets", label: "Open a new ticket", roles: ALL_ROLES, perUserFlag: "can_open_tickets" },
+  { section: "Work Orders & Assets", key: "my_submissions", label: "Track \"My Submissions\"", roles: ["maintenance","engineer"] },
+  { section: "Work Orders & Assets", key: "view_work_orders", label: "View Work Orders", roles: ["maintenance","supervisor","engineer","admin"] },
+  { section: "Work Orders & Assets", key: "assign_work", label: "Assign work orders/breakdowns to technicians", roles: ["supervisor","engineer","admin"] },
+  { section: "Work Orders & Assets", key: "view_assets", label: "View Assets tab", roles: ["supervisor","engineer","admin"] },
+  { section: "Work Orders & Assets", key: "change_asset_status", label: "Change asset status / print QR codes", roles: ["supervisor","engineer","admin"] },
+  { section: "Work Orders & Assets", key: "edit_assets", label: "Add, edit, or delete assets", roles: ["admin"] },
+  { section: "Work Orders & Assets", key: "view_vendors", label: "View Vendors", roles: ["supervisor","engineer","admin"] },
+  { section: "Work Orders & Assets", key: "manage_vendors", label: "Add, edit, or delete vendors", roles: ["admin"] },
+  { section: "Work Orders & Assets", key: "pm_planner", label: "PM Planner / generate PM work orders", roles: ["supervisor","engineer","admin"] },
+  { section: "Work Orders & Assets", key: "calendar", label: "View Calendar", roles: ["maintenance","supervisor","engineer","admin"] },
+  { section: "Work Orders & Assets", key: "reports", label: "View Reports (KPIs, Risk Assessment, Compliance)", roles: ["supervisor","engineer","admin"] },
+  { section: "Approvals", key: "pending_approvals", label: "Approve maintenance logs (Maintenance submissions)", roles: ["supervisor","engineer","admin"] },
+  { section: "Approvals", key: "approve_supervisor_logs", label: "Approve logs submitted by a Supervisor (escalated)", roles: ["engineer","admin"] },
+  { section: "Approvals", key: "approve_breakdowns", label: "Approve breakdown/issue resolutions", roles: ["supervisor","engineer","admin"] },
+  { section: "Approvals", key: "request_stock_adjustments", label: "Request stock/spare-parts adjustments", roles: ["supervisor","engineer","admin"] },
+  { section: "Approvals", key: "approve_stock_adjustments", label: "Approve stock/spare-parts adjustments", roles: ["engineer","admin"] },
+  { section: "Procurement & Parts", key: "insurance", label: "Manage Insurance policies", roles: ["engineer","admin"] },
+  { section: "Procurement & Parts", key: "purchase_orders", label: "Create/manage Purchase Orders", roles: ["engineer","admin"] },
+  { section: "Procurement & Parts", key: "parts_catalog", label: "Manage Parts Catalog", roles: ["supervisor","engineer","admin"] },
+  { section: "Tickets", key: "assign_tickets", label: "Assign tickets, set target dates, convert to Work Order", roles: ["supervisor","engineer","admin"] },
+  { section: "Tickets", key: "split_tickets", label: "Split a ticket into sub-tickets", roles: ["engineer","admin"] },
+  { section: "Tickets", key: "close_main_ticket", label: "Close a main ticket with sub-tickets", roles: ["admin"], note: "also allowed for the original requester, any role" },
+  { section: "Admin", key: "site_documents", label: "Manage Sites & Site Documents (licenses, layouts)", roles: ["admin"] },
+  { section: "Admin", key: "user_management", label: "Manage Users (create/edit/delete, unlock accounts)", roles: ["admin"] },
+  { section: "Admin", key: "audit_trail", label: "View Audit Trail", roles: ["admin"] },
+];
+const roleHasAuthority = (role, item) => item.roles.includes(role);
+const userAuthorities = (user) => AUTHORITY_ITEMS.map(item => {
+  let granted = roleHasAuthority(user.role, item);
+  if (granted && item.perUserFlag) granted = user[item.perUserFlag] !== false;
+  return { ...item, granted };
+});
+
+function AuthorityMatrixModal({ onClose, lang }) {
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "#000000cc", display: "flex", alignItems: "flex-start", justifyContent: "center", zIndex: 1000, padding: 16, overflowY: "auto" }}>
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, width: "100%", maxWidth: 1000, marginTop: 20, marginBottom: 20 }}>
+        <div style={{ padding: "20px 24px", borderBottom: `1px solid ${C.border}`, display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+          <div>
+            <div style={{ fontSize: 17, fontWeight: 700, color: C.text }}>📊 {t(lang,"authorityMatrix")}</div>
+            <div style={{ fontSize: 12, color: C.muted, marginTop: 4 }}>{t(lang,"authorityMatrixHint")}</div>
+          </div>
+          <button onClick={onClose} style={{ background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: C.muted, cursor: "pointer", fontSize: 18, padding: "2px 10px" }}>✕</button>
+        </div>
+        <div style={{ padding: 24, overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+            <thead>
+              <tr style={{ borderBottom: `1px solid ${C.border}` }}>
+                <th style={{ textAlign: "left", padding: "8px 10px", fontSize: 10, color: C.muted, fontWeight: 600, textTransform: "uppercase" }}>{t(lang,"authority")}</th>
+                {ALL_ROLES.map(r => <th key={r} style={{ textAlign: "center", padding: "8px 10px", fontSize: 10, color: C.muted, fontWeight: 600, textTransform: "uppercase" }}>{r}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {AUTHORITY_ITEMS.map((item, i) => (
+                <tr key={item.key} style={{ borderBottom: `1px solid ${C.border}22`, background: i%2===0?"transparent":C.surface+"44" }}>
+                  <td style={{ padding: "8px 10px", color: C.text }}>
+                    {item.label}
+                    {item.perUserFlag && <span style={{ color: C.muted, fontSize: 10 }}> {t(lang,"perUserOverride")}</span>}
+                    {item.note && <div style={{ fontSize: 10, color: C.muted, marginTop: 2 }}>{item.note}</div>}
+                  </td>
+                  {ALL_ROLES.map(r => (
+                    <td key={r} style={{ padding: "8px 10px", textAlign: "center" }}>
+                      {roleHasAuthority(r, item) ? <span style={{ color: C.green }}>✅</span> : <span style={{ color: C.muted }}>—</span>}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function UserAuthoritiesModal({ user, onClose, lang }) {
+  const authorities = userAuthorities(user);
+  const bySection = {};
+  authorities.forEach(a => { (bySection[a.section] = bySection[a.section]||[]).push(a); });
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "#000000cc", display: "flex", alignItems: "flex-start", justifyContent: "center", zIndex: 1000, padding: 16, overflowY: "auto" }}>
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, width: "100%", maxWidth: 560, marginTop: 20, marginBottom: 20 }}>
+        <div style={{ padding: "20px 24px", borderBottom: `1px solid ${C.border}`, display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+          <div>
+            <div style={{ fontSize: 17, fontWeight: 700, color: C.text }}>📋 {t(lang,"authorities")} — {user.name}</div>
+            <div style={{ fontSize: 12, color: C.muted, marginTop: 4, textTransform: "uppercase" }}>{user.role}</div>
+          </div>
+          <button onClick={onClose} style={{ background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: C.muted, cursor: "pointer", fontSize: 18, padding: "2px 10px" }}>✕</button>
+        </div>
+        <div style={{ padding: 24 }}>
+          {Object.entries(bySection).map(([section, items]) => (
+            <div key={section} style={{ marginBottom: 18 }}>
+              <div style={{ fontSize: 11, color: C.muted, fontWeight: 700, textTransform: "uppercase", marginBottom: 8 }}>{section}</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {items.map(a => (
+                  <div key={a.key} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: a.granted?C.text:C.muted }}>
+                    <span>{a.granted?"✅":"🚫"}</span>
+                    <span>{a.label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function UserManagement({ lang, sites, userRole }) {
   const [users, setUsers] = useState([]); const [loading, setLoading] = useState(true); const [showForm, setShowForm] = useState(false); const [saving, setSaving] = useState(false); const [error, setError] = useState(null); const [success, setSuccess] = useState(null);
   const [identifierType, setIdentifierType] = useState("email"); // "email" | "phone"
+  const [authUser, setAuthUser] = useState(null);
+  const [showMatrix, setShowMatrix] = useState(false);
   const [form, setForm] = useState({ email: "", phone: "", password: "", name: "", role: "operations", site: "", department: "", supervised_sites: [], supervised_categories: [], can_report_breakdowns: true, can_open_tickets: true });
   const f = (k) => (v) => setForm(p => ({ ...p, [k]: v }));
   const resetForm = () => { setForm({ email: "", phone: "", password: "", name: "", role: "operations", site: "", department: "", supervised_sites: [], supervised_categories: [], can_report_breakdowns: true, can_open_tickets: true }); setIdentifierType("email"); };
@@ -6679,6 +6803,8 @@ function UserManagement({ lang, sites, userRole }) {
 
   return (
     <div>
+      {showMatrix && <AuthorityMatrixModal onClose={() => setShowMatrix(false)} lang={lang} />}
+      {authUser && <UserAuthoritiesModal user={authUser} onClose={() => setAuthUser(null)} lang={lang} />}
       <ErrBanner msg={error} onDismiss={() => setError(null)} />
       <OkBanner msg={success} onDismiss={() => setSuccess(null)} />
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
@@ -6686,7 +6812,10 @@ function UserManagement({ lang, sites, userRole }) {
           <div style={{ fontSize: 15, fontWeight: 700, color: C.text, marginBottom: 4 }}>{t(lang,"userManagement")}</div>
           <div style={{ fontSize: 13, color: C.muted }}>{t(lang,"manageUsers")}</div>
         </div>
-        <Btn onClick={() => setShowForm(v => !v)}>{t(lang,"addUser")}</Btn>
+        <div style={{ display: "flex", gap: 8 }}>
+          <Btn variant="secondary" onClick={() => setShowMatrix(true)}>📊 {t(lang,"authorityMatrix")}</Btn>
+          <Btn onClick={() => setShowForm(v => !v)}>{t(lang,"addUser")}</Btn>
+        </div>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12, marginBottom: 24 }}>
         {[["🧑‍💼",t(lang,"requesterRole"),"requester",t(lang,"requesterDesc"),C.yellow],["🏭",t(lang,"operationsRole"),"operations",t(lang,"operationsDesc"),C.green],["🔧",t(lang,"maintenancePersonnelRole"),"maintenance",t(lang,"maintenancePersonnelDesc"),C.blue],["👁",t(lang,"supervisorRole"),"supervisor",t(lang,"supervisorDesc"),C.purple],["🛠",t(lang,"engineerRole"),"engineer",t(lang,"engineerDesc"),C.purple],["★",t(lang,"adminRole"),"admin",t(lang,"adminDesc"),C.accent]].map(([icon,title,role,desc,color]) => (
@@ -6798,6 +6927,7 @@ function UserManagement({ lang, sites, userRole }) {
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <Btn small variant="secondary" onClick={() => startEdit(u)}>{t(lang,"edit")}</Btn>
+                <Btn small variant="secondary" onClick={() => setAuthUser(u)}>📋 {t(lang,"authorities")}</Btn>
                 {u.locked && <Btn small color={C.green} onClick={() => unlockUser(u)}>🔓 {t(lang,"unlock")}</Btn>}
                 <Btn small variant="danger" onClick={() => deleteUser(u.id)}>{t(lang,"remove")}</Btn>
               </div>
